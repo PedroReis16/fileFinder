@@ -4,27 +4,41 @@ Aplicação em Go para o console com **seleção de arquivos por fuzzy filter** 
 
 ## Funcionalidades
 
-- **Navegação livre**: escolha qualquer arquivo do computador — comece no diretório atual (ou em um caminho que passar) e navegue com **..** (subir), **~** (Home) ou **/** (raiz)
-- **Fuzzy find**: digite para filtrar itens do diretório atual em tempo real
-- **Preview**: janela de pré-visualização com caminho e tamanho do item
-- **Seleção múltipla** (`-m`): lista recursiva a partir de um diretório e marque vários itens com Tab
+- **Navegação por pastas** (padrão): abra pasta por pasta com **..**, **~** e **/**; ao escolher um arquivo, o caminho é impresso.
+- **Busca livre** (`-m`): uma única lista com **todos** os arquivos e pastas sob um diretório (por padrão o seu Home). **Digite** para filtrar em tempo real — nome de pasta, arquivo ou parte do caminho — e **Tab** para marcar vários. Nada de “entrar” em pastas: tudo na mesma pesquisa.
+- **Preview**: janela de pré-visualização com caminho e tamanho.
 
 ## Uso
 
 ```bash
-# Navegar livremente (começa no diretório atual)
+# Navegar pasta a pasta (modo padrão)
 ./filefinder
-
-# Começar em um diretório específico (ex.: Home ou outra pasta)
 ./filefinder ~
 ./filefinder /caminho/para/pasta
 
-# Seleção múltipla: lista recursiva e marca vários com Tab
+# Busca livre: pesquisar em todo o Home (digite para filtrar, Tab para multi-seleção)
 ./filefinder -m
-./filefinder -m /caminho/para/pasta
+
+# Busca livre a partir de outro diretório (ex.: disco inteiro ou uma pasta)
+./filefinder -m /
+./filefinder -m ~/Projetos
+
+# Otimização: limitar profundidade e número de itens (evita travar o terminal)
+./filefinder -m -depth 5 -max 50000
+# Incluir pastas normalmente ignoradas (ex.: .git, node_modules)
+./filefinder -m -no-skip
 ```
 
-No modo padrão você vê só o conteúdo do diretório atual. Selecione uma pasta para entrar nela, **..** para subir, **~** para ir ao Home ou **/** para ir à raiz. Ao selecionar um **arquivo**, o caminho completo é impresso e o programa encerra.
+No modo **busca livre** (`-m`), a aplicação lista recursivamente a partir do diretório informado (ou do seu **Home** se não passar nenhum). Você pode digitar qualquer texto para filtrar — nome de pasta, arquivo ou trecho do caminho — e usar **Tab** para marcar vários itens. **Enter** confirma e imprime os caminhos selecionados. A aplicação só termina quando você pressiona Enter (confirmar) ou Esc (cancelar); digitar não encerra.
+
+### Otimização no modo `-m` (estilo [fzf](https://github.com/junegunn/fzf))
+
+Para evitar lentidão e falhas ao exibir muitas sugestões:
+
+- **Pastas ignoradas por padrão**: `.git`, `node_modules`, `vendor`, `__pycache__`, `.cache`, `dist`, `build`, `target`, etc. Use `-no-skip` para não ignorá-las.
+- **`-depth N`**: limita a profundidade da varredura (0 = ilimitado). Ex.: `-depth 5` para não descer mais que 5 níveis.
+- **`-max N`**: número máximo de itens na lista (padrão 200000). Ao atingir o limite, a lista é truncada e o cabeçalho avisa.
+- **Carregamento**: aparece “Carregando listagem...” enquanto a árvore é indexada; o cabeçalho do finder mostra a quantidade de itens (e “lista truncada” se aplicável).
 
 O caminho do(s) arquivo(s) selecionado(s) é impresso na saída padrão (um por linha em modo múltiplo), ideal para uso em pipelines:
 

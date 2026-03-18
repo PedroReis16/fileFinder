@@ -1,14 +1,29 @@
 package main
 
 import (
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/ktr0731/go-fuzzyfinder"
 )
+
+// errStopWalk interrompe o filepath.Walk ao atingir o limite de entradas.
+var errStopWalk = errors.New("stop")
+
+// Pastas ignoradas na indexação (estilo fzf/fd) para evitar listas enormes e lentidão.
+// Ver: https://github.com/junegunn/fzf
+var defaultSkipDirs = map[string]bool{
+	".git": true, ".svn": true, ".hg": true,
+	"node_modules": true, "vendor": true, "__pycache__": true,
+	".cache": true, ".npm": true, ".yarn": true, ".trash": true,
+	"dist": true, "build": true, ".next": true, ".nuxt": true,
+	"target": true, ".deps": true, "tmp": true, "temp": true,
+}
 
 // Ação especial de navegação (subir, ir para home ou raiz)
 const (
@@ -27,13 +42,28 @@ func main() {
 	}
 }
 
+// searchOpts contém opções de indexação para o modo busca livre (-m).
+type searchOpts struct {
+	maxDepth   int  // 0 = sem limite
+	maxEntries int  // 0 = sem limite
+	noSkip     bool // true = não pular pastas padrão (.git, node_modules, etc.)
+}
+
 func run() error {
-	multi := flag.Bool("m", false, "seleção múltipla no diretório atual (Tab para marcar)")
+	multi := flag.Bool("m", false, "busca livre: pesquisar em todos os arquivos/pastas (Tab para multi-seleção)")
+	depth := flag.Int("depth", 0, "em -m: limite de profundidade (0=ilimitado)")
+	max := flag.Int("max", 200000, "em -m: número máximo de itens na lista (evita travar o terminal)")
+	noSkip := flag.Bool("no-skip", false, "em -m: não pular pastas como .git e node_modules")
 	flag.Parse()
 	args := flag.Args()
 
+	// Modo busca livre (-m): sem caminho = pesquisar a partir do Home
 	root := "."
-	if len(args) > 0 {
+	if *multi && len(args) == 0 {
+		if h, err := os.UserHomeDir(); err == nil && h != "" {
+			root = h
+		}
+	} else if len(args) > 0 {
 		root = args[0]
 	}
 
@@ -51,7 +81,11 @@ func run() error {
 	}
 
 	if *multi {
-		return runMulti(root)
+		return runSearch(root, searchOpts{
+			maxDepth:   *depth,
+			maxEntries: *max,
+			noSkip:     *noSkip,
+		})
 	}
 	return runNavigate(root)
 }
@@ -105,26 +139,36 @@ func runNavigate(root string) error {
 	}
 }
 
-// runMulti mantém o comportamento de lista recursiva com seleção múltipla.
-func runMulti(root string) error {
-	entries, err := listFiles(root)
+// runSearch: lista recursiva a partir de root e permite pesquisar livremente
+// (digitar para filtrar) e selecionar vários com Tab. Otimizado com skip de pastas e limites.
+func runSearch(root string, opts searchOpts) error {
+	fmt.Fprint(os.Stderr, "Carregando listagem...\r")
+	entries, truncated, err := listFilesWithOptions(root, opts)
+	fmt.Fprint(os.Stderr, "                    \r") // limpa a linha de carregamento
 	if err != nil {
 		return err
 	}
 	if len(entries) == 0 {
-		return fmt.Errorf("nenhum arquivo encontrado em %s", root)
+		return fmt.Errorf("nenhum arquivo ou pasta encontrado em %s", root)
 	}
 
-	opts := []fuzzyfinder.Option{
+	header := fmt.Sprintf(" %s — %d itens", root, len(entries))
+	if truncated {
+		header += " (lista truncada; use -max para aumentar)"
+	}
+	header += " — digite para filtrar | Tab=selecionar | Enter=confirmar "
+
+	finderOpts := []fuzzyfinder.Option{
 		fuzzyfinder.WithPreviewWindow(func(i, w, h int) string {
 			return entries[i].Preview(root)
 		}),
+		fuzzyfinder.WithHeader(header),
 	}
 
 	idxs, err := fuzzyfinder.FindMulti(
 		entries,
 		func(i int) string { return entries[i].Label },
-		opts...,
+		finderOpts...,
 	)
 	if err != nil {
 		return err
@@ -236,8 +280,13 @@ func listDir(root, homeDir string) ([]fileEntry, error) {
 	return entries, nil
 }
 
-func listFiles(root string) ([]fileEntry, error) {
+// listFilesWithOptions faz a varredura recursiva com limites e skip de pastas (estilo fzf).
+// Retorna (entries, truncated, error).
+func listFilesWithOptions(root string, opts searchOpts) ([]fileEntry, bool, error) {
 	var entries []fileEntry
+	truncated := false
+	root = filepath.Clean(root)
+
 	err := filepath.Walk(root, func(path string, info os.FileInfo, err error) error {
 		if err != nil {
 			if os.IsPermission(err) {
@@ -249,10 +298,29 @@ func listFiles(root string) ([]fileEntry, error) {
 		if base == "." || base == ".." {
 			return nil
 		}
-		// opcional: pular diretórios ocultos como .git
-		// if strings.HasPrefix(base, ".") { return nil }
 
-		rel, _ := filepath.Rel(root, path)
+		rel, errRel := filepath.Rel(root, path)
+		if errRel != nil {
+			return nil
+		}
+		// Profundidade: número de segmentos no caminho relativo
+		depth := 1 + strings.Count(rel, string(filepath.Separator))
+		if opts.maxDepth > 0 && depth > opts.maxDepth {
+			if info.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+
+		if info.IsDir() && !opts.noSkip && defaultSkipDirs[base] {
+			return filepath.SkipDir
+		}
+
+		if opts.maxEntries > 0 && len(entries) >= opts.maxEntries {
+			truncated = true
+			return errStopWalk
+		}
+
 		label := rel
 		if info.IsDir() {
 			label = rel + "/"
@@ -265,15 +333,15 @@ func listFiles(root string) ([]fileEntry, error) {
 		})
 		return nil
 	})
-	if err != nil {
-		return nil, fmt.Errorf("listar arquivos: %w", err)
+	if err != nil && err != errStopWalk {
+		return nil, false, fmt.Errorf("listar arquivos: %w", err)
 	}
+
 	sort.Slice(entries, func(i, j int) bool {
-		// diretórios primeiro, depois por nome
 		if entries[i].IsDir != entries[j].IsDir {
 			return entries[i].IsDir
 		}
 		return entries[i].Label < entries[j].Label
 	})
-	return entries, nil
+	return entries, truncated, nil
 }
